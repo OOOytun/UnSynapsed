@@ -29,6 +29,18 @@ pub(super) struct Selection {
     pub from: Option<Slot>,
     pub origin: Origin,
 }
+impl Selection {
+    // Keep saved names and USB identities in game rules. Bluetooth replies
+    // can confirm only a slot number, never the name or contents of a slot.
+    pub(super) fn device_slot(&self) -> Slot {
+        if self.model == WIRED && self.pid == NAGA_BLE {
+            let id = self.slot.id;
+            Slot::named(id, &format!("Profile {id}"))
+        } else {
+            self.slot.clone()
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct State {
     queue: VecDeque<Selection>,
@@ -82,6 +94,9 @@ impl State {
         self.observed.remove(&pid);
         self.identities.remove(&pid);
         self.queue.retain(|item| item.pid != pid);
+        if self.active.as_ref().is_some_and(|s| s.pid == pid) {
+            self.active = None;
+        }
         if self.scene.as_ref().is_some_and(|(s, _)| s.pid == pid) {
             self.scene = None;
         }
@@ -545,37 +560,22 @@ impl App {
         self.switching.queue.push_back(choice);
     }
     fn ticket(&self, s: &Selection) -> Option<Switch> {
-        let mouse = s.model == WIRED && s.pid != NAGA_BLE;
-        if s.origin == Origin::Restore && s.name.is_empty() && s.from.is_some() {
-            return Some(Switch {
-                pid: s.pid,
-                target: s.slot.clone(),
-                from: s.from.clone(),
-                mouse,
-                resume_only: false,
-                rule: None,
-            });
+        let bluetooth = s.model == WIRED && s.pid == NAGA_BLE;
+        let mouse = s.model == WIRED && !bluetooth;
+        let restoring = s.origin == Origin::Restore && s.from.is_some();
+        if bluetooth && (self.online || !self.hardware.connected.contains(&s.pid)) {
+            return None;
         }
-        if s.pid == NAGA_BLE && s.model == WIRED {
-            let id = s.slot.id;
-            if self.online
-                || !self.hardware.connected.contains(&s.pid)
-                || self.library.onboard.get(&id) != Some(&s.name)
-                || !self.library.mouse_slot(id)?.matches(&s.slot)
-            {
-                return None;
-            }
-            // The Bluetooth inventory identifies slots by number only.
-            return Some(Switch {
-                pid: s.pid,
-                target: Slot::named(id, &format!("Profile {id}")),
-                from: s.from.clone(),
-                mouse: false,
-                resume_only: false,
-                rule: None,
-            });
-        }
-        let rule = if mouse {
+        let target = s.device_slot();
+        let saved_bluetooth = bluetooth
+            && self.library.onboard.get(&s.slot.id) == Some(&s.name)
+            && self.library.mouse_slot(s.slot.id).as_ref() == Some(&s.slot);
+        // A restore may target a slot with no saved copy. The worker
+        // checks the previous selection and live inventory first.
+        let previous_slot = restoring && (s.name.is_empty() || (bluetooth && s.slot == target));
+        let rule = if saved_bluetooth || previous_slot {
+            None
+        } else if mouse {
             if !self.online
                 || self.pid != s.pid
                 || self.library.onboard.get(&s.slot.id) != Some(&s.name)
@@ -598,7 +598,7 @@ impl App {
         };
         Some(Switch {
             pid: s.pid,
-            target: s.slot.clone(),
+            target,
             from: s.from.clone(),
             mouse,
             resume_only: s.origin == Origin::Physical,
@@ -675,7 +675,7 @@ impl App {
             self.begin_switch(s);
         }
     }
-    pub(super) fn begin_switch(&mut self, mut s: Selection) {
+    pub(super) fn begin_switch(&mut self, s: Selection) {
         if !self.save_profile_edits() {
             return;
         }
@@ -685,7 +685,6 @@ impl App {
             }
             return;
         };
-        s.slot = ticket.target.clone();
         self.send(Job::Switch(ticket));
         if self.pending.is_some() {
             self.msg = format!("Switching to “{}”…", s.name);
@@ -706,7 +705,7 @@ impl App {
                 return;
             }
         };
-        if !s.slot.matches(&result.selected) {
+        if !s.device_slot().matches(&result.selected) {
             self.info("The active slot did not match the requested profile.");
             return;
         }
@@ -714,7 +713,7 @@ impl App {
         // even if it already matches. A dedicated switch only does so
         // when select_existing actually changes the active slot.
         if matches!(s.origin, Origin::Game(_) | Origin::Restore)
-            && (s.model != WIRED || result.selected != result.previous)
+            && (matches!(result.active, Active::Catalog(_)) || result.selected != result.previous)
         {
             self.studio.switching(s.model, s.pid);
         }
@@ -853,6 +852,11 @@ mod tests {
         assert!(!restore.mouse);
         assert_eq!(restore.from, choice.from);
         assert_eq!(restore.target, choice.slot);
+        app.online = true;
+        assert!(app.ticket(&choice).is_none());
+        app.online = false;
+        app.hardware.connected.clear();
+        assert!(app.ticket(&choice).is_none());
     }
 
     #[test]
