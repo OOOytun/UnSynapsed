@@ -276,10 +276,10 @@ fn settle_naga(events: &Receiver<Event>, input: &str) -> Result<()> {
             Err(mpsc::RecvTimeoutError::Timeout) => return Ok(()),
             Ok(Event::Data(key, _)) if key == input => continue,
             Ok(Event::Failure(message)) => bail!("{message}"),
-            _ => bail!("Unexpected Bluetooth event during Naga setup"),
+            _ => bail!("Unexpected Core Bluetooth event. Scan again."),
         }
     }
-    bail!("Naga Bluetooth notifications did not settle")
+    bail!("Unexpected pending Bluetooth notification")
 }
 
 impl Connection {
@@ -366,6 +366,10 @@ fn naga_setup_only_consumes_startup_notifications() {
     tx.send(Event::Data("input".into(), vec![5])).unwrap();
     settle_naga(&rx, "input").unwrap();
     tx.send(Event::Data("other".into(), vec![5])).unwrap();
+    assert!(settle_naga(&rx, "input").is_err());
+    for _ in 0..3 {
+        tx.send(Event::Data("input".into(), vec![5])).unwrap();
+    }
     assert!(settle_naga(&rx, "input").is_err());
     tx.send(Event::Failure("disconnected")).unwrap();
     assert_eq!(

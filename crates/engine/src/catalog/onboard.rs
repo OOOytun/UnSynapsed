@@ -802,6 +802,9 @@ fn wireless(pid: u16, request: Request) -> Result<Response> {
     match request {
         Request::Inspect(_) => Ok(Response::Inventory(read()?)),
         Request::Activate(inv, id) => {
+            // Manual activation also needs a single subscription until
+            // the inventory after activation has been verified.
+            let _connection = super::ble::profile_connection(pid)?;
             // Compare the same fresh snapshot used to authorize the write.
             super::ble::activate_profile(pid, id, |capacity, active, ids| {
                 ensure!(
