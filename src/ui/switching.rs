@@ -9,6 +9,8 @@ use std::collections::VecDeque;
 
 mod menu;
 
+pub(super) const NAGA_BLE: u16 = 0x00e9;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Origin {
     Manual,
@@ -543,13 +545,32 @@ impl App {
         self.switching.queue.push_back(choice);
     }
     fn ticket(&self, s: &Selection) -> Option<Switch> {
-        let mouse = s.model == WIRED;
+        let mouse = s.model == WIRED && s.pid != NAGA_BLE;
         if s.origin == Origin::Restore && s.name.is_empty() && s.from.is_some() {
             return Some(Switch {
                 pid: s.pid,
                 target: s.slot.clone(),
                 from: s.from.clone(),
                 mouse,
+                resume_only: false,
+                rule: None,
+            });
+        }
+        if s.pid == NAGA_BLE && s.model == WIRED {
+            let id = s.slot.id;
+            if self.online
+                || !self.hardware.connected.contains(&s.pid)
+                || self.library.onboard.get(&id) != Some(&s.name)
+                || !self.library.mouse_slot(id)?.matches(&s.slot)
+            {
+                return None;
+            }
+            // The Bluetooth inventory identifies slots by number only.
+            return Some(Switch {
+                pid: s.pid,
+                target: Slot::named(id, &format!("Profile {id}")),
+                from: s.from.clone(),
+                mouse: false,
                 resume_only: false,
                 rule: None,
             });
@@ -654,7 +675,7 @@ impl App {
             self.begin_switch(s);
         }
     }
-    pub(super) fn begin_switch(&mut self, s: Selection) {
+    pub(super) fn begin_switch(&mut self, mut s: Selection) {
         if !self.save_profile_edits() {
             return;
         }
@@ -664,6 +685,7 @@ impl App {
             }
             return;
         };
+        s.slot = ticket.target.clone();
         self.send(Job::Switch(ticket));
         if self.pending.is_some() {
             self.msg = format!("Switching to “{}”…", s.name);
@@ -804,6 +826,35 @@ mod tests {
             origin: Origin::Manual,
         }
     }
+    #[test]
+    fn naga_bluetooth_uses_slot_numbers_and_restores_the_verified_previous_slot() {
+        let mut app = App::workspace(&Context::default());
+        app.online = false;
+        app.hardware.connected.push(NAGA_BLE);
+        app.library.onboard.insert(3, "Game".into());
+        let mut choice = Selection {
+            model: WIRED,
+            pid: NAGA_BLE,
+            name: "Game".into(),
+            slot: app.library.mouse_slot(3).unwrap(),
+            from: None,
+            origin: Origin::Game("test".into()),
+        };
+        let ticket = app.ticket(&choice).unwrap();
+        assert!(!ticket.mouse && ticket.rule.is_none());
+        assert_eq!(ticket.target, Slot::named(3, "Profile 3"));
+        app.library.onboard.remove(&3);
+        assert!(app.ticket(&choice).is_none());
+        choice.origin = Origin::Restore;
+        choice.name.clear();
+        choice.from = Some(ticket.target);
+        choice.slot = Slot::named(2, "Profile 2");
+        let restore = app.ticket(&choice).unwrap();
+        assert!(!restore.mouse);
+        assert_eq!(restore.from, choice.from);
+        assert_eq!(restore.target, choice.slot);
+    }
+
     #[test]
     fn selecting_a_profile_with_two_copies_preserves_the_verified_active_slot() {
         let mut app = App::workspace(&Context::default());

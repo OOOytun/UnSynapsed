@@ -236,6 +236,26 @@ impl App {
         v.sort_by_key(|s| (s.model, s.slot.id));
         v
     }
+    // A paired Naga exposes the same onboard slots, but only USB reports
+    // their names and identities. Keep those identities in the saved rule.
+    fn game_choices(&self) -> Vec<Selection> {
+        let mut choices = self.stored_choices();
+        if !self.online && self.hardware.connected.contains(&switching::NAGA_BLE) {
+            for (&id, name) in &self.library.onboard {
+                if let Some(slot) = self.library.mouse_slot(id) {
+                    choices.push(Selection {
+                        model: WIRED,
+                        pid: switching::NAGA_BLE,
+                        name: name.clone(),
+                        slot,
+                        from: None,
+                        origin: Origin::Manual,
+                    });
+                }
+            }
+        }
+        choices
+    }
     pub(super) fn poll_games(&mut self, ctx: &Context) {
         if self.closing || self.stopped {
             return;
@@ -291,7 +311,7 @@ impl App {
         {
             Vec::new()
         } else {
-            self.stored_choices()
+            self.game_choices()
         };
         let mut wanted = BTreeMap::new();
         for game in &self.games.active {
@@ -407,7 +427,7 @@ impl App {
         }
     }
     pub(super) fn game_dialog(&mut self, ctx: &Context) {
-        let choices = self.stored_choices();
+        let choices = self.game_choices();
         let keyboard_profiles = self.linkable_keys(false);
         let mouse_profiles = self.linkable_keys(true);
         let sensitivities: Vec<_> = mouse_profiles
